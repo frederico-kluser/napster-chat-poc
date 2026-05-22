@@ -76,9 +76,18 @@
     </section>
   </main>
 
-  <!-- Napster Companion API SDK (standalone bundle) -->
+  <!-- Napster Companion API SDK (standalone bundle).
+       UMD wrapper exposes the SDK as window.napsterCompanionApiSDK
+       (lowercase n, "SDK" in caps). The docs typo this as
+       "NapsterCompanionApiSdk" but the real global matches the .d.ts. -->
   <script src="https://cdn.jsdelivr.net/npm/@touchcastllc/napster-companion-api@latest/lib/index.standalone.js"></script>
   <script>
+    const NapsterSDK = window.napsterCompanionApiSDK;
+    if (!NapsterSDK) {
+      document.getElementById("status").textContent = "Falha: SDK global não carregado";
+      throw new Error("napsterCompanionApiSDK global not found — CDN bundle failed to load.");
+    }
+
     const statusEl = document.getElementById("status");
     const transcriptEl = document.getElementById("transcript");
     const inputEl = document.getElementById("msg-input");
@@ -186,7 +195,7 @@
 
       setStatus("Inicializando SDK...");
       try {
-        sdkInstance = await NapsterCompanionApiSdk.init(token, {
+        sdkInstance = await NapsterSDK.init(token, {
           mountContainer: "#avatar-container",
           avatarStyle: { view: "rectangle" },
           features: {
