@@ -3,13 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Simple text-chat POC against the Napster Omniagent API (WebSocket channel).",
+  "description": "POC against the Napster Omniagent API: CLI text chat (WebSocket channel) + browser video/voice chat (WebRTC channel).",
   "scripts": {
     "setup": "node setup.js",
-    "chat": "node chat.js"
+    "chat": "node chat.js",
+    "web": "node server.js"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
+    "express": "^5.2.1",
     "ws": "^8.18.0"
   },
   "engines": {

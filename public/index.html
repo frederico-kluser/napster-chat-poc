@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Napster WebRTC Chat POC</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0f1115; color: #e6e8eb; }
+    body { display: flex; flex-direction: column; }
+    header {
+      padding: 12px 20px; background: #1a1d24; border-bottom: 1px solid #262a33;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    header .status { font-size: 12px; color: #8b929e; }
+    main {
+      flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px;
+      min-height: 0;
+    }
+    .panel {
+      background: #1a1d24; border: 1px solid #262a33; border-radius: 8px;
+      display: flex; flex-direction: column; overflow: hidden; min-height: 0;
+    }
+    .panel-header { padding: 10px 14px; border-bottom: 1px solid #262a33; font-size: 13px; color: #b6bdc8; }
+    #avatar-container { flex: 1; position: relative; min-height: 400px; background: #0f1115; }
+    #transcript {
+      flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .bubble {
+      max-width: 85%; padding: 8px 12px; border-radius: 12px; font-size: 14px; line-height: 1.4;
+      white-space: pre-wrap; word-wrap: break-word;
+    }
+    .bubble.user { align-self: flex-end; background: #2c5fdb; color: white; border-bottom-right-radius: 4px; }
+    .bubble.assistant { align-self: flex-start; background: #262a33; color: #e6e8eb; border-bottom-left-radius: 4px; }
+    .bubble.system { align-self: center; background: transparent; color: #6b7280; font-size: 12px; font-style: italic; }
+    form {
+      display: flex; gap: 8px; padding: 10px; border-top: 1px solid #262a33;
+    }
+    input[type=text] {
+      flex: 1; padding: 10px 12px; border-radius: 6px; border: 1px solid #2f343f; background: #0f1115;
+      color: #e6e8eb; font-size: 14px;
+    }
+    input[type=text]:focus { outline: none; border-color: #2c5fdb; }
+    button {
+      padding: 10px 16px; border-radius: 6px; border: none; background: #2c5fdb; color: white;
+      font-size: 14px; font-weight: 500; cursor: pointer;
+    }
+    button:disabled { background: #3a3f4a; cursor: not-allowed; }
+    button.secondary { background: #262a33; }
+    .controls { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid #262a33; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Napster WebRTC Chat POC</h1>
+    <span class="status" id="status">Conectando...</span>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="panel-header">Avatar (vídeo + voz em tempo real)</div>
+      <div id="avatar-container"></div>
+      <div class="controls">
+        <button id="btn-mute" class="secondary" disabled>Mute audio</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">Transcrição</div>
+      <div id="transcript"></div>
+      <form id="msg-form">
+        <input type="text" id="msg-input" placeholder="Digite ou apenas fale com o microfone..." autocomplete="off" disabled />
+        <button id="msg-send" type="submit" disabled>Enviar</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Napster Companion API SDK (standalone bundle) -->
+  <script src="https://cdn.jsdelivr.net/npm/@touchcastllc/napster-companion-api@latest/lib/index.standalone.js"></script>
+  <script>
+    const statusEl = document.getElementById("status");
+    const transcriptEl = document.getElementById("transcript");
+    const inputEl = document.getElementById("msg-input");
+    const sendBtn = document.getElementById("msg-send");
+    const muteBtn = document.getElementById("btn-mute");
+    const formEl = document.getElementById("msg-form");
+
+    let sdkInstance = null;
+
+    function setStatus(text) {
+      statusEl.textContent = text;
+    }
+
+    function addBubble(role, text) {
+      const div = document.createElement("div");
+      div.className = `bubble ${role}`;
+      div.textContent = text;
+      transcriptEl.appendChild(div);
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+      return div;
+    }
+
+    // Track in-flight assistant/user bubbles so streaming deltas update the
+    // same DOM node instead of spawning a new bubble per chunk.
+    const liveBubbles = { user: null, assistant: null };
+
+    function appendDelta(role, chunk) {
+      let bubble = liveBubbles[role];
+      if (!bubble) {
+        bubble = addBubble(role, "");
+        liveBubbles[role] = bubble;
+      }
+      // Server sometimes sends cumulative content, sometimes incremental.
+      // Detect by checking whether the new chunk starts with the existing text.
+      const current = bubble.textContent;
+      if (chunk.startsWith(current) && chunk !== current) {
+        bubble.textContent = chunk;
+      } else {
+        bubble.textContent = current + chunk;
+      }
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
+
+    function finalizeBubble(role, finalText) {
+      const bubble = liveBubbles[role];
+      if (bubble) {
+        if (finalText) bubble.textContent = finalText;
+        liveBubbles[role] = null;
+      } else if (finalText) {
+        addBubble(role, finalText);
+      }
+    }
+
+    function handleEvent(msg) {
+      if (!msg || typeof msg !== "object") return;
+
+      if (msg.event === "avatar_state_changed") {
+        const state = msg.data?.state;
+        if (state === "ready") setStatus("Pronto. Pode falar ou digitar.");
+        else if (state === "preparing") setStatus("Preparando avatar...");
+        return;
+      }
+
+      if (msg.event === "message_received") {
+        const m = msg.data?.message ?? msg.data ?? {};
+        const role = m.role;
+        const action = m.action;
+
+        if (role === "user") {
+          if (action === "completed" && m.content) {
+            finalizeBubble("user", m.content);
+          } else if (action === "delta" && m.content) {
+            appendDelta("user", m.content);
+          }
+          return;
+        }
+
+        if (role === "assistant") {
+          if (action === "delta" && m.content) {
+            appendDelta("assistant", m.content);
+          } else if (action === "completed" && m.type === "message") {
+            finalizeBubble("assistant", m.content ?? "");
+          } else if (action === "failed" || action === "cancelled") {
+            addBubble("system", `[assistant ${action}: ${m.error ?? m.reason ?? "unknown"}]`);
+            liveBubbles.assistant = null;
+          }
+        }
+        return;
+      }
+
+      // Other events (talk_state_changed, etc.) ignored.
+    }
+
+    async function start() {
+      setStatus("Pedindo token...");
+      const tokenRes = await fetch("/api/token", { method: "POST" });
+      if (!tokenRes.ok) {
+        setStatus("Falha ao obter token");
+        const err = await tokenRes.text();
+        addBubble("system", `Erro ao mintar token: ${err}`);
+        return;
+      }
+      const { token, sessionId } = await tokenRes.json();
+      addBubble("system", `Sessão: ${sessionId}`);
+
+      setStatus("Inicializando SDK...");
+      try {
+        sdkInstance = await NapsterCompanionApiSdk.init(token, {
+          mountContainer: "#avatar-container",
+          avatarStyle: { view: "rectangle" },
+          features: {
+            waveform: { enabled: true },
+            showSDKLoader: { enabled: true },
+            inactiveTimeout: { enabled: false },
+          },
+          debug: false,
+          onReady: () => setStatus("SDK pronta"),
+          onAvatarReady: () => {
+            setStatus("Avatar pronto. Pode falar ou digitar.");
+            inputEl.disabled = false;
+            sendBtn.disabled = false;
+            muteBtn.disabled = false;
+            inputEl.focus();
+          },
+          onError: (err) => {
+            console.error("SDK error:", err);
+            setStatus("Erro no SDK");
+            addBubble("system", `Erro: ${err?.message ?? err}`);
+          },
+          onData: handleEvent,
+          onDestroy: () => setStatus("Encerrado"),
+        });
+      } catch (err) {
+        console.error(err);
+        setStatus("Falha ao iniciar");
+        addBubble("system", `Falha ao iniciar SDK: ${err?.message ?? err}`);
+      }
+    }
+
+    formEl.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = inputEl.value.trim();
+      if (!text || !sdkInstance) return;
+      sdkInstance.sendCommand({
+        type: "send_message",
+        data: { text, role: "user", trigger_response: true },
+      });
+      // Echo locally — the platform will also send back a user transcript
+      // event, but echoing immediately makes the UI feel responsive.
+      addBubble("user", text);
+      inputEl.value = "";
+    });
+
+    muteBtn.addEventListener("click", () => {
+      if (!sdkInstance) return;
+      if (sdkInstance.isAudioMuted) {
+        sdkInstance.unmuteAudio();
+        muteBtn.textContent = "Mute audio";
+      } else {
+        sdkInstance.muteAudio();
+        muteBtn.textContent = "Unmute audio";
+      }
+    });
+
+    start();
+  </script>
+</body>
+</html>
